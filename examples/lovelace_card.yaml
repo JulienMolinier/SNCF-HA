@@ -6,7 +6,7 @@ type: markdown
 title: Antibes → Nice
 content: |
   {% for t in state_attr('sensor.antibes_nice_trains', 'trains') or [] %}
-  **{{ t.scheduled_departure[8:10] }}/{{ t.scheduled_departure[5:7] }} - {{ t.scheduled_departure[11:16] }} - n°{{ t.number }} - {% if t.status == 'cancelled' %}❌ Annulé{% elif t.status == 'delayed' %}⚠️ Retard +{{ t.delay_minutes }} min (départ {{ t.departure[11:16] }}){% else %}✅ À l'heure{% endif %}**
+  **{{ t.scheduled_departure[8:10] }}/{{ t.scheduled_departure[5:7] }} - {{ t.scheduled_departure[11:16] }} - {% if t.number %}n°{{ t.number }}{% else %}{{ t.direction }}{% endif %} - {% if t.status == 'cancelled' %}❌ Annulé{% elif t.status == 'delayed' %}⚠️ Retard +{{ t.delay_minutes }} min (départ {{ t.departure[11:16] }}){% else %}✅ À l'heure{% endif %}**
 
   {% else %}
   Aucun train.

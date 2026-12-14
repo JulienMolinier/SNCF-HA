@@ -33,6 +33,7 @@ def journey(
     status: str = "",
     origin: str = ORIGIN_SP,
     dest: str = DEST_SP,
+    info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "status": status,
@@ -51,6 +52,7 @@ def journey(
                     "direction": "Lyon",
                     "commercial_mode": "TER",
                     "links": [{"type": "disruption", "id": i} for i in links],
+                    **(info or {}),
                 },
             },
         ],
@@ -311,3 +313,37 @@ def test_identifiers_of_any_format_work() -> None:
     elsewhere = disruption("d1", "REDUCED_SERVICE", stops=((OTHER_SP, "deleted"),))
     (train,) = parse({"journeys": [trip], "disruptions": [elsewhere]})
     assert not train.is_cancelled
+
+
+# --- Train number -----------------------------------------------------------
+# Since the 24 Nov 2026 switch to NeTEx/SIRI, `headsign` is the destination.
+
+
+def test_number_comes_from_trip_short_name_when_headsign_is_a_destination() -> None:
+    trip = journey(
+        "Menton",
+        "20261215T055100",
+        "20261215T062000",
+        info={"headsign": "Menton", "trip_short_name": "881203"},
+    )
+    (train,) = parse({"journeys": [trip]})
+    assert train.number == "881203"
+
+
+def test_destination_is_never_used_as_a_number() -> None:
+    trip = journey("VENTIMIGLIA", "20261215T062500", "20261215T070000")
+    (train,) = parse({"journeys": [trip]})
+    assert train.number == ""
+
+
+def test_trains_without_number_keep_distinct_stable_ids() -> None:
+    first = journey("Menton", "20261215T055100", "20261215T062000")
+    second = journey("Menton", "20261215T063500", "20261215T070000")
+    trains = parse({"journeys": [first, second]})
+    assert len({t.id for t in trains}) == 2
+    assert parse({"journeys": [first]})[0].id == trains[0].id
+
+
+def test_old_format_headsign_number_still_works() -> None:
+    (train,) = parse({"journeys": [journey("881203", "20261027T080300", "20261027T082300")]})
+    assert train.number == "881203"

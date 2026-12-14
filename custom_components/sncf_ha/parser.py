@@ -12,6 +12,7 @@ Cancellation rules (a train is CANCELLED when any of these holds):
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,6 +24,10 @@ _LOGGER = logging.getLogger(__name__)
 _ACTIVE_STATUSES = frozenset({"active", "future"})
 _DELETED_STATUSES = frozenset({"deleted", "deleted_for_detour"})
 _DELAY_THRESHOLD = timedelta(minutes=1)
+_TRAIN_NUMBER = re.compile(r"\d{1,6}")
+# Fields that may hold the train number, best first. Before the 24 Nov 2026 switch to
+# NeTEx/SIRI data `headsign` was the number; it is now the destination.
+_NUMBER_FIELDS = ("trip_short_name", "headsign", "name", "code")
 
 
 def parse_datetime(value: str) -> datetime:
@@ -98,10 +103,10 @@ def _build_train(
     else:
         status = TrainStatus.ON_TIME
 
-    number = str(info.get("headsign") or "")
+    number = _train_number(info)
     return Train(
         # Number + scheduled departure is stable between realtime and base views.
-        id=f"{number or 'unknown'}@{scheduled_departure.isoformat()}",
+        id=f"{number or info.get('headsign') or 'unknown'}@{scheduled_departure.isoformat()}",
         number=number,
         direction=str(info.get("direction") or ""),
         mode=str(info.get("commercial_mode") or info.get("network") or ""),
@@ -112,6 +117,18 @@ def _build_train(
         status=status,
         message=message,
     )
+
+
+def _train_number(info: dict[str, Any]) -> str:
+    """Return the train number, or "" when the API does not give one.
+
+    Only digits are accepted, so that a destination name is never shown as a number.
+    """
+    for field in _NUMBER_FIELDS:
+        value = str(info.get(field) or "").strip()
+        if _TRAIN_NUMBER.fullmatch(value):
+            return value
+    return ""
 
 
 def _linked_disruptions(

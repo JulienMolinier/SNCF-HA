@@ -50,6 +50,10 @@ trajet → **Reconfigurer**, et resélectionnez les deux gares (votre clé API e
 Pas d'alerte à la première mise à jour après un démarrage. Les retards n'ont pas d'événement : ils sont dans la
 liste, à vous de les renvoyer depuis une automatisation.
 
+**Numéro de train** : depuis le 24 novembre 2026, l'API n'indique plus le numéro dans `headsign` (qui contient la
+destination). L'intégration cherche un numéro (chiffres uniquement) dans `trip_short_name`, `headsign`, `name` et `code` ;
+si elle n'en trouve pas, `number` vaut `""` et la carte affiche la direction à la place.
+
 ## Carte « tableau d'affichage »
 
 [`examples/lovelace_card.yaml`](examples/lovelace_card.yaml) : carte Markdown native (aucune ressource à installer).
