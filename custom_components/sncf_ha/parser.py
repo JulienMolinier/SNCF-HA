@@ -3,8 +3,8 @@
 Cancellation rules (a train is CANCELLED when any of these holds):
   1. a linked disruption has effect NO_SERVICE, is active/future and covers
      the scheduled departure;
-  2. a linked disruption deletes the departure from our origin, or the arrival
-     at our destination (the train runs, but not for this trip: typical
+  2. a linked disruption deletes the departure from the stop where we board, or
+     the arrival at the stop where we get off (the train runs, but not for this trip: typical
      REDUCED_SERVICE disruption where a train stops short or starts late);
   3. the journey itself is flagged with status NO_SERVICE.
 """
@@ -12,7 +12,6 @@ Cancellation rules (a train is CANCELLED when any of these holds):
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,7 +22,6 @@ _LOGGER = logging.getLogger(__name__)
 
 _ACTIVE_STATUSES = frozenset({"active", "future"})
 _DELETED_STATUSES = frozenset({"deleted", "deleted_for_detour"})
-_UIC_CODE = re.compile(r"(\d{8})")
 _DELAY_THRESHOLD = timedelta(minutes=1)
 
 
@@ -32,17 +30,16 @@ def parse_datetime(value: str) -> datetime:
     return datetime.strptime(value, API_DATETIME_FORMAT).replace(tzinfo=API_TIMEZONE)
 
 
-def parse_journeys(payload: dict[str, Any], *, origin_id: str, destination_id: str) -> list[Train]:
+def parse_journeys(payload: dict[str, Any]) -> list[Train]:
     """Parse a /journeys payload. Malformed journeys are skipped, never fatal."""
     disruptions = {d["id"]: d for d in payload.get("disruptions") or [] if "id" in d}
-    route = (_uic_code(origin_id), _uic_code(destination_id))
     trains: dict[str, Train] = {}
     for journey in payload.get("journeys") or []:
         section = _first_public_transport_section(journey)
         if section is None:
             continue
         try:
-            train = _build_train(journey, section, disruptions, route)
+            train = _build_train(journey, section, disruptions)
         except (KeyError, TypeError, ValueError):
             _LOGGER.debug("Skipping malformed journey", exc_info=True)
             continue
@@ -79,7 +76,6 @@ def _build_train(
     journey: dict[str, Any],
     section: dict[str, Any],
     disruptions: dict[str, dict[str, Any]],
-    route: tuple[str | None, str | None],
 ) -> Train:
     info = section.get("display_informations") or {}
     departure = parse_datetime(section["departure_date_time"])
@@ -92,6 +88,7 @@ def _build_train(
     )
 
     linked = _linked_disruptions(info, disruptions)
+    route = (_stop_point_id(section, "from"), _stop_point_id(section, "to"))
     cancelled, message = _detect_cancellation(journey, linked, route, scheduled_departure)
 
     if cancelled:
@@ -156,15 +153,20 @@ def _period_covers(disruption: dict[str, Any], moment: datetime) -> bool:
     return False
 
 
-def _uic_code(identifier: Any) -> str | None:
-    """Extract the 8-digit station code (UIC) from a stop_area / stop_point id.
+def _stop_point_id(section: dict[str, Any], end: str) -> str | None:
+    """Id of the stop point where the train is boarded ("from") or left ("to").
 
-    Disrupted stops are given as `stop_point:SNCF:87757674:Train` without their
-    stop_area, whereas the route uses `stop_area:SNCF:87757674`: the code is the
-    common key.
+    Taken from the journey itself rather than derived from the configured
+    stations, so it does not depend on how the API formats its identifiers
+    (they changed on 24 Nov 2026) and always matches the ids used by disruptions.
     """
-    match = _UIC_CODE.search(identifier) if isinstance(identifier, str) else None
-    return match.group(1) if match else None
+    point = section.get(end) or {}
+    stop_point = point.get("stop_point") or {}
+    if stop_point.get("id"):
+        return str(stop_point["id"])
+    if point.get("embedded_type") == "stop_point" and point.get("id"):
+        return str(point["id"])
+    return None
 
 
 def _deletes_route_stop(disruption: dict[str, Any], route: tuple[str | None, str | None]) -> bool:
@@ -172,12 +174,12 @@ def _deletes_route_stop(disruption: dict[str, Any], route: tuple[str | None, str
     origin, destination = route
     for impacted in disruption.get("impacted_objects") or []:
         for stop in impacted.get("impacted_stops") or []:
-            code = _uic_code((stop.get("stop_point") or {}).get("id"))
-            if code is None:
+            stop_id = (stop.get("stop_point") or {}).get("id")
+            if stop_id is None:
                 continue
-            if code == origin and _status(stop, "departure_status") in _DELETED_STATUSES:
+            if stop_id == origin and _status(stop, "departure_status") in _DELETED_STATUSES:
                 return True
-            if code == destination and _status(stop, "arrival_status") in _DELETED_STATUSES:
+            if stop_id == destination and _status(stop, "arrival_status") in _DELETED_STATUSES:
                 return True
     return False
 

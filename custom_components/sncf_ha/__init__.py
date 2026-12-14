@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from homeassistant.const import CONF_API_KEY, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import SncfApiClient
-from .coordinator import SncfConfigEntry, SncfCoordinator
+from .const import DOMAIN
+from .coordinator import SncfConfigEntry, SncfCoordinator, issue_id
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.EVENT]
 
@@ -27,6 +29,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: SncfConfigEntry) -> bool
 async def async_unload_entry(hass: HomeAssistant, entry: SncfConfigEntry) -> bool:
     """Unload a route."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: SncfConfigEntry) -> None:
+    """Clean up the repair issue when a route is deleted."""
+    ir.async_delete_issue(hass, DOMAIN, issue_id(entry.entry_id))
 
 
 async def _async_reload_on_update(hass: HomeAssistant, entry: SncfConfigEntry) -> None:

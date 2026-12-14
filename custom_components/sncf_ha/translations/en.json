@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "SNCF route",
-        "description": "Get a free API key at https://numerique.sncf.com/startup/api/, then type part of each station name.",
+        "description": "Get a free API key at {api_url}, then type part of each station name.",
         "data": {
           "api_key": "API key",
           "origin_query": "Departure station",
@@ -28,6 +28,21 @@
         "data": {
           "api_key": "API key"
         }
+      },
+      "reconfigure": {
+        "title": "Select the stations again",
+        "description": "Type part of each station name. Use this after the SNCF changed its station identifiers (24 November 2026).",
+        "data": {
+          "origin_query": "Departure station",
+          "destination_query": "Arrival station"
+        }
+      },
+      "reconfigure_stations": {
+        "title": "Choose the new stations",
+        "data": {
+          "origin_id": "Departure station",
+          "destination_id": "Arrival station"
+        }
       }
     },
     "error": {
@@ -39,7 +54,8 @@
     },
     "abort": {
       "already_configured": "This route is already configured",
-      "reauth_successful": "API key updated"
+      "reauth_successful": "API key updated",
+      "reconfigure_successful": "Stations updated"
     }
   },
   "options": {
@@ -75,6 +91,12 @@
           }
         }
       }
+    }
+  },
+  "issues": {
+    "stations_outdated": {
+      "title": "Stations of {route} must be selected again",
+      "description": "The SNCF API no longer recognises the stations saved for this route (its identifiers changed on 24 November 2026). Go to Settings → Devices & services → SNCF HA, open the menu (⋮) of the route {route} and choose Reconfigure to select the stations again."
     }
   }
 }

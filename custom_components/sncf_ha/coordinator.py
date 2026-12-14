@@ -9,10 +9,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import SncfApiClient, SncfApiError, SncfAuthError
+from .api import SncfApiClient, SncfApiError, SncfAuthError, SncfStationError
 from .changes import detect_new_cancellations
 from .const import (
     API_TIMEZONE,
@@ -32,6 +33,13 @@ from .window import last_departure, plan_search, trim_to_board
 _LOGGER = logging.getLogger(__name__)
 
 type SncfConfigEntry = ConfigEntry[SncfCoordinator]
+
+ISSUE_STATIONS_OUTDATED = "stations_outdated"
+
+
+def issue_id(entry_id: str) -> str:
+    """Id of the repair issue raised when the configured stations are unknown."""
+    return f"{ISSUE_STATIONS_OUTDATED}_{entry_id}"
 
 
 class SncfCoordinator(DataUpdateCoordinator[list[Train]]):
@@ -73,8 +81,21 @@ class SncfCoordinator(DataUpdateCoordinator[list[Train]]):
             )
         except SncfAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
+        except SncfStationError as err:
+            # Typically the station ids saved before the 24 Nov 2026 switch to NeTEx/SIRI data.
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id(self.config_entry.entry_id),
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key=ISSUE_STATIONS_OUTDATED,
+                translation_placeholders={"route": self.config_entry.title},
+            )
+            raise UpdateFailed(str(err)) from err
         except SncfApiError as err:
             raise UpdateFailed(str(err)) from err
+        ir.async_delete_issue(self.hass, DOMAIN, issue_id(self.config_entry.entry_id))
         if search.active:
             trains, self._cutoff, self._finished = trim_to_board(trains, self._cutoff, now)
         else:

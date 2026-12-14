@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Trajet SNCF",
-        "description": "Obtenez une clé API gratuite sur https://numerique.sncf.com/startup/api/, puis saisissez une partie du nom de chaque gare.",
+        "description": "Obtenez une clé API gratuite sur {api_url}, puis saisissez une partie du nom de chaque gare.",
         "data": {
           "api_key": "Clé API",
           "origin_query": "Gare de départ",
@@ -28,6 +28,21 @@
         "data": {
           "api_key": "Clé API"
         }
+      },
+      "reconfigure": {
+        "title": "Resélectionner les gares",
+        "description": "Saisissez une partie du nom de chaque gare. À utiliser après le changement des identifiants de gares par la SNCF (24 novembre 2026).",
+        "data": {
+          "origin_query": "Gare de départ",
+          "destination_query": "Gare d'arrivée"
+        }
+      },
+      "reconfigure_stations": {
+        "title": "Choisir les nouvelles gares",
+        "data": {
+          "origin_id": "Gare de départ",
+          "destination_id": "Gare d'arrivée"
+        }
       }
     },
     "error": {
@@ -39,7 +54,8 @@
     },
     "abort": {
       "already_configured": "Ce trajet est déjà configuré",
-      "reauth_successful": "Clé API mise à jour"
+      "reauth_successful": "Clé API mise à jour",
+      "reconfigure_successful": "Gares mises à jour"
     }
   },
   "options": {
@@ -75,6 +91,12 @@
           }
         }
       }
+    }
+  },
+  "issues": {
+    "stations_outdated": {
+      "title": "Les gares de {route} doivent être resélectionnées",
+      "description": "L'API SNCF ne reconnaît plus les gares enregistrées pour ce trajet (ses identifiants ont changé le 24 novembre 2026). Allez dans Paramètres → Appareils et services → SNCF HA, ouvrez le menu (⋮) du trajet {route} et choisissez Reconfigurer pour resélectionner les gares."
     }
   }
 }

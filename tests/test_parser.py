@@ -9,9 +9,17 @@ from typing import Any
 from custom_components.sncf_ha.models import TrainStatus
 from custom_components.sncf_ha.parser import merge_trains, parse_journeys
 
-ORIGIN = "stop_area:SNCF:87391003"
-DEST = "stop_area:SNCF:87686006"
-OTHER = "stop_area:SNCF:87000000"
+ORIGIN_SP = "stop_point:TEST:origin"
+DEST_SP = "stop_point:TEST:dest"
+OTHER_SP = "stop_point:TEST:other"
+
+
+def _point(stop_point_id: str) -> dict[str, Any]:
+    return {
+        "id": stop_point_id,
+        "embedded_type": "stop_point",
+        "stop_point": {"id": stop_point_id},
+    }
 
 
 def journey(
@@ -23,6 +31,8 @@ def journey(
     base_arr: str | None = None,
     links: tuple[str, ...] = (),
     status: str = "",
+    origin: str = ORIGIN_SP,
+    dest: str = DEST_SP,
 ) -> dict[str, Any]:
     return {
         "status": status,
@@ -30,6 +40,8 @@ def journey(
             {"type": "waiting"},
             {
                 "type": "public_transport",
+                "from": _point(origin),
+                "to": _point(dest),
                 "departure_date_time": dep,
                 "arrival_date_time": arr,
                 "base_departure_date_time": base_dep or dep,
@@ -64,12 +76,12 @@ def disruption(
             {
                 "impacted_stops": [
                     {
-                        "stop_point": {"id": sa.replace("stop_area", "stop_point") + ":Train"},
+                        "stop_point": {"id": sp},
                         "departure_status": eff,
                         "arrival_status": eff,
                         "stop_time_effect": eff,
                     }
-                    for sa, eff in stops
+                    for sp, eff in stops
                 ]
             }
         ],
@@ -77,7 +89,7 @@ def disruption(
 
 
 def parse(payload: dict[str, Any]):
-    return parse_journeys(payload, origin_id=ORIGIN, destination_id=DEST)
+    return parse_journeys(payload)
 
 
 def test_on_time() -> None:
@@ -133,7 +145,7 @@ def test_cancelled_by_journey_status() -> None:
 def test_cancelled_when_destination_stop_deleted() -> None:
     payload = {
         "journeys": [journey("8501", "20261016T080000", "20261016T093000", links=("d1",))],
-        "disruptions": [disruption("d1", "REDUCED_SERVICE", stops=((DEST, "deleted"),))],
+        "disruptions": [disruption("d1", "REDUCED_SERVICE", stops=((DEST_SP, "deleted"),))],
     }
     (train,) = parse(payload)
     assert train.is_cancelled
@@ -142,7 +154,7 @@ def test_cancelled_when_destination_stop_deleted() -> None:
 def test_deleted_intermediate_stop_is_not_a_cancellation() -> None:
     payload = {
         "journeys": [journey("8501", "20261016T080000", "20261016T093000", links=("d1",))],
-        "disruptions": [disruption("d1", "REDUCED_SERVICE", stops=((OTHER, "deleted"),))],
+        "disruptions": [disruption("d1", "REDUCED_SERVICE", stops=((OTHER_SP, "deleted"),))],
     }
     (train,) = parse(payload)
     assert train.status is TrainStatus.ON_TIME
@@ -234,8 +246,8 @@ def test_merge_respects_limit() -> None:
 # REDUCED_SERVICE, deleted stops listed as stop_point ids (no stop_area), and the
 # train ends its trip at Cannes. Its status was "active" while it ran.
 
-ANTIBES = "stop_area:SNCF:87757674"
-NICE_ST_AUGUSTIN = "stop_area:SNCF:87756254"
+ANTIBES = "stop_point:SNCF:87757674:Train"
+NICE_ST_AUGUSTIN = "stop_point:SNCF:87756254:Train"
 
 
 def _real_disruption() -> dict[str, Any]:
@@ -243,24 +255,24 @@ def _real_disruption() -> dict[str, Any]:
     return json.loads(path.read_text())
 
 
-def _stop_area(name: str) -> str:
-    disruption = _real_disruption()
-    for stop in disruption["impacted_objects"][0]["impacted_stops"]:
+def _stop_point(name: str) -> str:
+    for stop in _real_disruption()["impacted_objects"][0]["impacted_stops"]:
         if stop["stop_point"]["name"] == name:
-            return (
-                stop["stop_point"]["id"].replace("stop_point", "stop_area").removesuffix(":Train")
-            )
+            return stop["stop_point"]["id"]
     raise AssertionError(name)
 
 
-def _real_payload(disruption: dict[str, Any]) -> dict[str, Any]:
-    j = journey("881203", "20261027T080300", "20261027T082300", links=(disruption["id"],))
-    return {"journeys": [j], "disruptions": [disruption]}
-
-
 def _parse_real(origin: str, destination: str, disruption: dict[str, Any] | None = None):
-    payload = _real_payload(disruption or _real_disruption())
-    return parse_journeys(payload, origin_id=origin, destination_id=destination)
+    disruption = disruption or _real_disruption()
+    trip = journey(
+        "881203",
+        "20261027T080300",
+        "20261027T082300",
+        links=(disruption["id"],),
+        origin=origin,
+        dest=destination,
+    )
+    return parse({"journeys": [trip], "disruptions": [disruption]})
 
 
 def test_real_partial_cancellation_antibes_to_nice() -> None:
@@ -272,15 +284,30 @@ def test_real_partial_cancellation_antibes_to_nice() -> None:
 def test_real_train_ending_at_cannes_is_fine_for_a_trip_ending_at_cannes() -> None:
     # Cannes La Bocca -> Cannes: the train still runs there (its departure from
     # Cannes is deleted, but nobody boards there).
-    (train,) = _parse_real(_stop_area("Cannes La Bocca"), _stop_area("Cannes"))
+    (train,) = _parse_real(_stop_point("Cannes La Bocca"), _stop_point("Cannes"))
     assert not train.is_cancelled
 
 
 def test_real_train_cannot_be_boarded_at_cannes() -> None:
-    (train,) = _parse_real(_stop_area("Cannes"), NICE_ST_AUGUSTIN)
+    (train,) = _parse_real(_stop_point("Cannes"), NICE_ST_AUGUSTIN)
     assert train.is_cancelled
 
 
 def test_real_disruption_once_past_is_ignored() -> None:
     (train,) = _parse_real(ANTIBES, NICE_ST_AUGUSTIN, {**_real_disruption(), "status": "past"})
+    assert not train.is_cancelled
+
+
+def test_identifiers_of_any_format_work() -> None:
+    # After 24 Nov 2026 the ids no longer contain a UIC code: matching must not rely on it.
+    origin = "stop_point:SNC:VSP:FR::LMU:6af3bc70-1111-4c1d-9d3c-000000000001:"
+    dest = "stop_point:SNC:VSP:FR::LMU:0c2f6a52-2222-4b7e-8a1f-000000000002:"
+    cancelled_at_origin = disruption("d1", "REDUCED_SERVICE", stops=((origin, "deleted"),))
+    trip = journey(
+        "8501", "20261016T080000", "20261016T093000", links=("d1",), origin=origin, dest=dest
+    )
+    (train,) = parse({"journeys": [trip], "disruptions": [cancelled_at_origin]})
+    assert train.is_cancelled
+    elsewhere = disruption("d1", "REDUCED_SERVICE", stops=((OTHER_SP, "deleted"),))
+    (train,) = parse({"journeys": [trip], "disruptions": [elsewhere]})
     assert not train.is_cancelled

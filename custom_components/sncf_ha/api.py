@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -19,15 +20,12 @@ from .const import (
 from .models import Station, Train
 from .parser import merge_trains, parse_journeys
 
-# Navitia answers 404 for "nothing found": that is an empty result, not a failure.
-_NO_RESULT_ERRORS = frozenset(
-    {
-        "no_solution",
-        "no_origin",
-        "no_destination",
-        "no_origin_nor_destination",
-        "date_out_of_bounds",
-    }
+# Navitia answers 404 when it finds nothing: for these ids that is an empty result.
+_NO_RESULT_ERRORS = frozenset({"no_solution", "date_out_of_bounds"})
+# ...and for these the stations themselves are unknown (e.g. ids from before the
+# 24 Nov 2026 switch to NeTEx/SIRI data): the route must be configured again.
+_STATION_ERRORS = frozenset(
+    {"unknown_object", "no_origin", "no_destination", "no_origin_nor_destination"}
 )
 
 
@@ -47,24 +45,34 @@ class SncfConnectionError(SncfApiError):
     """Network error or timeout."""
 
 
+class SncfStationError(SncfApiError):
+    """The configured origin or destination is not known by the API."""
+
+
 class SncfApiClient:
     """Thin wrapper around the SNCF API."""
 
     def __init__(self, session: aiohttp.ClientSession, api_key: str) -> None:
         self._session = session
-        self._auth = aiohttp.BasicAuth(api_key, "")
+        # HTTP Basic: the API key is the user name, the password is empty.
+        token = base64.b64encode(f"{api_key}:".encode()).decode()
+        self._headers = {"Authorization": f"Basic {token}"}
 
     async def async_check_auth(self) -> None:
         """Raise SncfAuthError if the key is rejected."""
         await self._get("")
 
     async def async_search_stations(self, query: str) -> list[Station]:
-        """Search stations by name."""
-        payload = await self._get("places", {"q": query, "type[]": "stop_area", "count": 10})
+        """Search stations by name.
+
+        Uses /pt_objects: since the 24 Nov 2026 switch to NeTEx/SIRI data, /places
+        answers 401.
+        """
+        payload = await self._get("pt_objects", {"q": query, "type[]": "stop_area", "count": 10})
         return [
-            Station(id=place["id"], name=place["name"])
-            for place in payload.get("places") or []
-            if place.get("embedded_type") == "stop_area" and "id" in place and "name" in place
+            Station(id=obj["id"], name=obj["name"])
+            for obj in payload.get("pt_objects") or []
+            if obj.get("embedded_type") == "stop_area" and "id" in obj and "name" in obj
         ]
 
     async def async_get_trains(
@@ -93,26 +101,26 @@ class SncfApiClient:
             self._get("journeys", {**base_params, "data_freshness": "realtime"}),
             self._get("journeys", {**base_params, "data_freshness": "base_schedule"}),
         )
-        return merge_trains(
-            parse_journeys(realtime, origin_id=origin_id, destination_id=destination_id),
-            parse_journeys(scheduled, origin_id=origin_id, destination_id=destination_id),
-            count,
-        )
+        return merge_trains(parse_journeys(realtime), parse_journeys(scheduled), count)
 
     async def _get(self, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         url = f"{API_BASE_URL}/coverage/{API_COVERAGE}/{path}".rstrip("/")
         try:
             async with (
                 asyncio.timeout(REQUEST_TIMEOUT),
-                self._session.get(url, params=params, auth=self._auth) as response,
+                self._session.get(url, params=params, headers=self._headers) as response,
             ):
                 if response.status in (401, 403):
                     raise SncfAuthError("API key rejected")
                 if response.status == 429:
                     raise SncfRateLimitError("API quota exceeded")
                 payload = await response.json(content_type=None)
-                if response.status == 404 and _is_no_result(payload):
-                    return {}
+                if response.status == 404:
+                    error_id = _error_id(payload)
+                    if error_id in _NO_RESULT_ERRORS:
+                        return {}
+                    if error_id in _STATION_ERRORS:
+                        raise SncfStationError(f"Unknown station ({error_id})")
                 if response.status >= 400:
                     raise SncfApiError(f"Unexpected HTTP status {response.status}")
         except TimeoutError as err:
@@ -126,5 +134,8 @@ class SncfApiClient:
         return payload
 
 
-def _is_no_result(payload: Any) -> bool:
-    return isinstance(payload, dict) and (payload.get("error") or {}).get("id") in _NO_RESULT_ERRORS
+def _error_id(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    return error.get("id") if isinstance(error, dict) else None

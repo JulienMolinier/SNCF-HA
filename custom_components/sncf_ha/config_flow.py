@@ -26,6 +26,7 @@ from homeassistant.helpers.selector import (
 
 from .api import SncfApiClient, SncfApiError, SncfAuthError, SncfRateLimitError
 from .const import (
+    API_KEY_URL,
     CONF_DESTINATION_ID,
     CONF_DESTINATION_NAME,
     CONF_DESTINATION_QUERY,
@@ -47,13 +48,10 @@ from .models import Station
 
 _API_KEY_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): _API_KEY_SELECTOR})
-_USER_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_API_KEY): _API_KEY_SELECTOR,
-        vol.Required(CONF_ORIGIN_QUERY): str,
-        vol.Required(CONF_DESTINATION_QUERY): str,
-    }
+_SEARCH_SCHEMA = vol.Schema(
+    {vol.Required(CONF_ORIGIN_QUERY): str, vol.Required(CONF_DESTINATION_QUERY): str}
 )
+_USER_SCHEMA = vol.Schema({vol.Required(CONF_API_KEY): _API_KEY_SELECTOR, **_SEARCH_SCHEMA.schema})
 
 
 def _board_fields(defaults: Mapping[str, Any]) -> dict[Any, Any]:
@@ -72,6 +70,26 @@ def _board_fields(defaults: Mapping[str, Any]) -> dict[Any, Any]:
                 mode=NumberSelectorMode.BOX,
             )
         ),
+    }
+
+
+def _unique_id(origin_id: str, destination_id: str) -> str:
+    return f"{origin_id}>{destination_id}"
+
+
+def _route_data(origin: Station, destination: Station) -> dict[str, str]:
+    return {
+        CONF_ORIGIN_ID: origin.id,
+        CONF_ORIGIN_NAME: origin.name,
+        CONF_DESTINATION_ID: destination.id,
+        CONF_DESTINATION_NAME: destination.name,
+    }
+
+
+def _stations_schema(origins: list[Station], destinations: list[Station]) -> dict[Any, Any]:
+    return {
+        vol.Required(CONF_ORIGIN_ID): _station_selector(origins),
+        vol.Required(CONF_DESTINATION_ID): _station_selector(destinations),
     }
 
 
@@ -102,69 +120,110 @@ class SncfConfigFlow(ConfigFlow, domain=DOMAIN):
         self._origins: list[Station] = []
         self._destinations: list[Station] = []
 
+    async def _async_search(self, api_key: str, user_input: dict[str, Any]) -> dict[str, str]:
+        """Search both stations by name. Returns the form errors (empty on success)."""
+        client = SncfApiClient(async_get_clientsession(self.hass), api_key)
+        try:
+            origins = await client.async_search_stations(user_input[CONF_ORIGIN_QUERY])
+            destinations = await client.async_search_stations(user_input[CONF_DESTINATION_QUERY])
+        except SncfApiError as err:
+            return {"base": _error_key(err)}
+        errors: dict[str, str] = {}
+        if not origins:
+            errors[CONF_ORIGIN_QUERY] = "no_station_found"
+        if not destinations:
+            errors[CONF_DESTINATION_QUERY] = "no_station_found"
+        if not errors:
+            self._origins, self._destinations = origins, destinations
+        return errors
+
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the API key and the station names to search."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            client = SncfApiClient(async_get_clientsession(self.hass), user_input[CONF_API_KEY])
-            try:
-                origins = await client.async_search_stations(user_input[CONF_ORIGIN_QUERY])
-                destinations = await client.async_search_stations(
-                    user_input[CONF_DESTINATION_QUERY]
-                )
-            except SncfApiError as err:
-                errors["base"] = _error_key(err)
-            else:
-                if not origins:
-                    errors[CONF_ORIGIN_QUERY] = "no_station_found"
-                if not destinations:
-                    errors[CONF_DESTINATION_QUERY] = "no_station_found"
-                if not errors:
-                    self._api_key = user_input[CONF_API_KEY]
-                    self._origins, self._destinations = origins, destinations
-                    return await self.async_step_stations()
+            errors = await self._async_search(user_input[CONF_API_KEY], user_input)
+            if not errors:
+                self._api_key = user_input[CONF_API_KEY]
+                return await self.async_step_stations()
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(_USER_SCHEMA, user_input),
             errors=errors,
+            description_placeholders={"api_url": API_KEY_URL},
         )
 
     async def async_step_stations(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Pick the exact origin and destination stations."""
+        """Pick the exact stations, the start time and the number of trains."""
         errors: dict[str, str] = {}
         if user_input is not None:
             origin_id, destination_id = user_input[CONF_ORIGIN_ID], user_input[CONF_DESTINATION_ID]
             if origin_id == destination_id:
                 errors["base"] = "same_station"
             else:
-                await self.async_set_unique_id(f"{origin_id}>{destination_id}")
+                await self.async_set_unique_id(_unique_id(origin_id, destination_id))
                 self._abort_if_unique_id_configured()
-                origin = next(s for s in self._origins if s.id == origin_id)
-                destination = next(s for s in self._destinations if s.id == destination_id)
+                origin, destination = self._pick(origin_id, destination_id)
                 return self.async_create_entry(
                     title=f"{origin.name} → {destination.name}",
-                    data={
-                        CONF_API_KEY: self._api_key,
-                        CONF_ORIGIN_ID: origin.id,
-                        CONF_ORIGIN_NAME: origin.name,
-                        CONF_DESTINATION_ID: destination.id,
-                        CONF_DESTINATION_NAME: destination.name,
-                    },
+                    data={CONF_API_KEY: self._api_key, **_route_data(origin, destination)},
                     options={
                         CONF_TIME_START: user_input[CONF_TIME_START],
                         CONF_TRAIN_COUNT: int(user_input[CONF_TRAIN_COUNT]),
                     },
                 )
         schema = vol.Schema(
-            {
-                vol.Required(CONF_ORIGIN_ID): _station_selector(self._origins),
-                vol.Required(CONF_DESTINATION_ID): _station_selector(self._destinations),
-                **_board_fields({}),
-            }
+            {**_stations_schema(self._origins, self._destinations), **_board_fields({})}
         )
         return self.async_show_form(step_id="stations", data_schema=schema, errors=errors)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Search the stations again (e.g. after the SNCF changed its identifiers)."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = await self._async_search(entry.data[CONF_API_KEY], user_input)
+            if not errors:
+                return await self.async_step_reconfigure_stations()
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(_SEARCH_SCHEMA, user_input),
+            errors=errors,
+        )
+
+    async def async_step_reconfigure_stations(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the new stations of an existing route."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            origin_id, destination_id = user_input[CONF_ORIGIN_ID], user_input[CONF_DESTINATION_ID]
+            if origin_id == destination_id:
+                errors["base"] = "same_station"
+            else:
+                unique_id = _unique_id(origin_id, destination_id)
+                await self.async_set_unique_id(unique_id)
+                self._abort_if_unique_id_configured()
+                origin, destination = self._pick(origin_id, destination_id)
+                return self.async_update_reload_and_abort(
+                    self._get_reconfigure_entry(),
+                    unique_id=unique_id,
+                    title=f"{origin.name} → {destination.name}",
+                    data_updates=_route_data(origin, destination),
+                )
+        return self.async_show_form(
+            step_id="reconfigure_stations",
+            data_schema=vol.Schema(_stations_schema(self._origins, self._destinations)),
+            errors=errors,
+        )
+
+    def _pick(self, origin_id: str, destination_id: str) -> tuple[Station, Station]:
+        origin = next(s for s in self._origins if s.id == origin_id)
+        destination = next(s for s in self._destinations if s.id == destination_id)
+        return origin, destination
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Start the reauth flow when the API key is rejected."""

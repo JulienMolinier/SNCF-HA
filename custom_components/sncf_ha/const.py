@@ -9,6 +9,7 @@ DOMAIN: Final = "sncf_ha"
 
 API_BASE_URL: Final = "https://api.sncf.com/v1"
 API_COVERAGE: Final = "sncf"
+API_KEY_URL: Final = "https://numerique.sncf.com/startup/api/"
 # Navitia expects and returns datetimes in the coverage's local time.
 API_TIMEZONE: Final = ZoneInfo("Europe/Paris")
 API_DATETIME_FORMAT: Final = "%Y%m%dT%H%M%S"
