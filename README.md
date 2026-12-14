@@ -1,4 +1,6 @@
-# 🚄 SNCF HA
+<p align="center"><img src="custom_components/sncf_ha/brand/icon.png" alt="SNCF HA" width="96"></p>
+
+# SNCF HA
 
 Intégration Home Assistant minimale : les prochains trains directs d'un trajet à partir d'une heure donnée,
 avec leur statut (à l'heure / retard / **annulé**) et le temps de retard.
@@ -28,6 +30,15 @@ Fonctionnement : le tableau est composé des **N trains à partir de l'heure de 
 
 Après un redémarrage de Home Assistant (ou un changement d'options) en cours de journée, le tableau est reconstruit
 à partir de l'heure courante : il montre alors les N prochains trains.
+
+## Changement de l'API SNCF du 24 novembre 2026
+
+La SNCF a basculé ses données sur NeTEx (horaires) et SIRI (temps réel). Les **identifiants de gares ont changé** et la
+recherche de gares passe désormais par `/pt_objects` (`/places` répond 401). Cette version s'y adapte.
+
+Si vous aviez déjà configuré des trajets, leurs gares enregistrées ne sont plus reconnues : un message apparaît dans
+*Paramètres → Système → Réparations*. Pour corriger, ouvrez *Paramètres → Appareils et services → SNCF HA*, menu **⋮** du
+trajet → **Reconfigurer**, et resélectionnez les deux gares (votre clé API et vos réglages sont conservés).
 
 ## Entités (par trajet)
 
